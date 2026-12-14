@@ -366,9 +366,10 @@ function templateFields(source = {}) {
     subtasks: Array.isArray(source.subtasks) ? source.subtasks.map(s => ({ title: String(s.title || '').trim(), dueInDays: offsetDays(s.dueInDays) })).filter(s => s.title) : []
   };
 }
-const HOME_TOOLS=['quick-add','board','recurring','calendar','projects','dashboard','templates','archive','trash','settings','recurrence-settings','reminders'];
+const HOME_TOOLS=['today','quick-add','board','recurring','calendar','projects','dashboard','templates','archive','trash','settings','recurrence-settings','reminders'];
 // [key, label, kind, default, min/options, max, step]
 const SETTINGS_SECTIONS={
+  today:{name:'Today planning',icon:'clock',fields:[['todayMode','Default planning view','select','day',['day','week']],['todayDuration','Default plan block duration (minutes)','number',30,5,480,5],['todayWeekends','Show weekends in weekly planning','boolean',true]]},
   desktop:{name:'Desktop windows',icon:'pin',fields:[['quickWidth','Quick Add width (pixels)','number',480,320,1600],['quickHeight','Quick Add height (pixels)','number',720,300,1600],['pinWidth','Pinned task width (pixels)','number',400,300,1600],['pinHeight','Pinned task height (pixels)','number',620,240,1600],['desktopX','Initial horizontal position (pixels)','number',100,-20000,20000],['desktopY','Initial vertical position (pixels)','number',100,-20000,20000],['rememberDesktopBounds','Remember window size and position','boolean',true],['quickOnTop','Keep Quick Add always on top','boolean',false],['pinOnTop','Keep pinned tasks always on top','boolean',true]]},
   home:{name:'Home',icon:'home',fields:[['homeDashboard','Show overview','boolean',true],['homePreview','Show upcoming tasks','boolean',true],['previewCount','Preview task count','number',6,1,20],['previewDays','Preview horizon (days)','number',60,1,365],['homeColumns','Tool columns','select','auto',['auto','1','2','3','4']]]},
   tasks:{name:'Tasks',icon:'tasks',fields:[['defaultPriority','Default priority','select','mid',['low','mid','high','immediately']],['defaultStatus','Default status','select','ToDo',['ToDo','In Progress','Waiting']],['defaultProject','Default project','project',''],['compactCards','Compact cards','boolean',true],['showSubtasks','Show subtasks on collapsed cards','boolean',true]]},
@@ -458,7 +459,7 @@ function normalize(raw, now = Date.now()) {
   });
   const reminders = source.reminderSettings || {};
   const data = {
-    ...source, schemaVersion: 4, tasks, templates, projects, recurrences, deletedOccurrences: Array.isArray(source.deletedOccurrences) ? source.deletedOccurrences.filter(k => typeof k === 'string') : [], settings: normaliseSettings(source.settings),
+    ...source, schemaVersion: 4, tasks, templates, projects, recurrences, todayPlans:normaliseTodayPlans(source.todayPlans,tasks), deletedOccurrences: Array.isArray(source.deletedOccurrences) ? source.deletedOccurrences.filter(k => typeof k === 'string') : [], settings: normaliseSettings(source.settings),
     reminderSettings: { enabled: reminders.enabled !== false, leadDays: reminders.leadDays!=null&&Number.isFinite(Number(reminders.leadDays))?Math.max(0,Math.min(30,Math.round(Number(reminders.leadDays)))):1 },
     reminderState: { day: validDate(source.reminderState?.day), seen: Array.isArray(source.reminderState?.seen) ? source.reminderState.seen.filter(k => typeof k === 'string') : [] }
   };
@@ -512,6 +513,80 @@ function progress(parent, value, label) {
   const el = parent.createDiv('tp-meter'); el.setAttribute('role', 'progressbar'); el.setAttribute('aria-label', label);
   el.setAttribute('aria-valuemin', '0'); el.setAttribute('aria-valuemax', '100'); el.setAttribute('aria-valuenow', String(Math.min(100, Math.max(0, value))));
   el.createDiv('tp-meter-fill').style.width = Math.min(100, Math.max(0, value)) + '%';
+}
+
+
+function todayPlanSchedule(plan) { return {startDate:plan.startDate,startTime:plan.startTime,due:plan.endDate,dueTime:plan.endTime}; }
+function todayPlanValues(values) {
+  const startDate=validDate(values?.startDate),endDate=validDate(values?.endDate),startTime=validTime(values?.startTime),endTime=validTime(values?.endTime);
+  if(!startDate||!endDate||!startTime||!endTime)throw new Error('Choose valid start and end dates and times.');
+  const duration=wallValue(endDate,endTime)-wallValue(startDate,startTime);
+  if(duration<=0||duration>7*1440)throw new Error('A plan block must last between one minute and seven days.');
+  return {startDate,startTime,endDate,endTime};
+}
+function todayPlanKey(plan) { return plan?JSON.stringify([plan.taskId,plan.startDate,plan.startTime,plan.endDate,plan.endTime]):null; }
+function normaliseTodayPlans(raw,tasks) {
+  if(raw==null)return [];
+  if(!Array.isArray(raw))throw new Error('Invalid saved Today planning format.');
+  const taskIds=new Set(tasks.map(task=>task.id)),ids=new Set(),result=[];
+  for(const plan of raw){
+    if(!plan||typeof plan!=='object'||typeof plan.taskId!=='string')throw new Error('Invalid saved Today plan block.');
+    const values=todayPlanValues(plan),id=String(plan.id||uid());
+    if(ids.has(id))throw new Error('Duplicate Today plan block.');ids.add(id);
+    if(taskIds.has(plan.taskId))result.push({...plan,id,taskId:plan.taskId,...values,createdAt:stamp(plan.createdAt),updatedAt:stamp(plan.updatedAt)});
+  }
+  return result;
+}
+function todayPlanEntries(data,filters=null) {
+  const tasks=new Map(data.tasks.filter(task=>!task.deletedAt&&!task.archivedAt&&!projectOnlyTask(data,task)&&(!filters||taskMatches(task,{...filters,due:'all'},data))).map(task=>[task.id,task]));
+  return (data.todayPlans||[]).flatMap(plan=>{
+    const task=tasks.get(plan.taskId);if(!task)return [];
+    return [{kind:'task',date:plan.startDate,plan,originalTask:task,task:{...task,id:plan.id,...todayPlanSchedule(plan)}}];
+  });
+}
+function todayPlanAt(date,minute,duration) {
+  if(!validDate(date)||!Number.isFinite(minute)||!Number.isFinite(duration))throw new Error('Invalid planning position.');
+  const start=wallParts(wallValue(date)+minute),end=wallParts(wallValue(date)+minute+duration);
+  return todayPlanValues({startDate:start.date,startTime:start.time,endDate:end.date,endTime:end.time});
+}
+class TodayPlanModal extends Modal {
+  constructor(app,plugin,options={}){super(app);this.plugin=plugin;this.options=options;this.saving=false;}
+  onOpen(){
+    const root=this.contentEl;root.addClass('tp-controls','tp-modal');root.setAttribute('lang','en-GB');applyPlannerAppearance(root,this.plugin.data.settings);
+    const plan=(this.plugin.data.todayPlans||[]).find(p=>p.id===this.options.planId);
+    if(this.options.planId&&!plan){new Notice('This plan block no longer exists.');this.close();return;}
+    this.expected=todayPlanKey(plan);this.plan=plan;
+    root.createEl('h2',{text:plan?'Edit plan block':'Plan a task'});
+    root.createDiv({text:'Choose when to work on this task. Day and Week share the same plan.',cls:'tp-help'});
+    const form=root.createEl('form'),field=(label,tag,type,value)=>{const input=form.createEl('label',{cls:'tp-field',text:label}).createEl(tag,type?{type}:{});input.value=value||'';return input;};
+    this.taskInput=field('Task','select',null,'');
+    const tasks=this.plugin.data.tasks.filter(t=>!t.deletedAt&&!t.archivedAt&&!projectOnlyTask(this.plugin.data,t)&&(t.status!=='Done'||t.id===plan?.taskId)).sort((a,b)=>a.title.localeCompare(b.title));
+    this.taskInput.createEl('option',{value:'',text:'Choose a task…'});
+    for(const task of tasks)this.taskInput.createEl('option',{value:task.id,text:task.title});
+    this.taskInput.value=plan?.taskId||this.options.taskId||'';this.taskInput.required=true;this.taskInput.disabled=!!plan;
+    const defaults=todayPlanAt(validDate(this.options.date)||dayKey(),Number.isFinite(this.options.minute)?this.options.minute:Math.max(plannerSettings(this.plugin.data).startHour*60,Math.min(plannerSettings(this.plugin.data).endHour*60-Number(plannerSettings(this.plugin.data).gridMinutes),9*60)),plannerSettings(this.plugin.data).todayDuration),values=plan||defaults;
+    this.startDateInput=field('Start date','input','date',values.startDate);this.startTimeInput=field('Start time','input','time',values.startTime);
+    this.endDateInput=field('End date','input','date',values.endDate);this.endTimeInput=field('End time','input','time',values.endTime);
+    for(const input of [this.startDateInput,this.startTimeInput,this.endDateInput,this.endTimeInput])input.required=true;
+    this.startTimeInput.step='60';this.endTimeInput.step='60';
+    const actions=form.createDiv('tp-inline-actions');this.saveButton=actions.createEl('button',{text:plan?'Save plan':'Add to plan',type:'submit',cls:'mod-cta'});
+    this.controls=[this.saveButton,this.taskInput,this.startDateInput,this.startTimeInput,this.endDateInput,this.endTimeInput];
+    this.openTaskButton=button(actions,'Open task',()=>{const id=this.taskInput.value;if(id)new TaskModal(this.app,this.plugin,id).open();});this.controls.push(this.openTaskButton);
+    if(plan){this.removeButton=button(actions,'Remove from plan',async()=>{if(this.saving)return;this.setSaving(true);const ok=await this.plugin.removeTodayPlan(plan.id,this.expected);if(ok)this.close();else this.setSaving(false);},'mod-warning');this.controls.push(this.removeButton);}
+    this.cancelButton=button(actions,'Cancel',()=>{if(!this.saving)this.close();});this.controls.push(this.cancelButton);
+    form.onsubmit=e=>{e.preventDefault();void this.submit();};
+    if(!tasks.length){root.createDiv({text:'Create an open task first using + Task.',cls:'tp-empty'});this.saveButton.disabled=true;}
+    this.taskInput.focus();
+  }
+  setSaving(value){this.saving=value;for(const control of this.controls)control.disabled=value;this.taskInput.disabled=value||!!this.plan;}
+  async submit(){
+    if(this.saving)return false;
+    let values;try{values=todayPlanValues({startDate:this.startDateInput.value,startTime:this.startTimeInput.value,endDate:this.endDateInput.value,endTime:this.endTimeInput.value});}catch(error){new Notice(error.message);return false;}
+    if(!this.taskInput.value){new Notice('Choose a task.');return false;}
+    this.setSaving(true);const id=await this.plugin.saveTodayPlan(this.taskInput.value,values,this.plan?.id||null,this.expected);
+    if(id)this.close();else this.setSaving(false);return !!id;
+  }
+  onClose(){this.contentEl.empty();}
 }
 
 class TaskModal extends Modal {
@@ -974,7 +1049,7 @@ class PlannerView extends ItemView {
     this.draftInputs = new Map(); this.draftControls = new Map(); this.pendingDrafts = new Set();
     this.expanded = new Set(); this.archiveSearch = ''; this.scrollPositions = new Map();
     this.filters = { query: '', status: '', priority: '', due: 'all', project: 'all' };
-    this.selectedProject = 'all'; this.projectBoard = 'status'; this.calendarMode = plannerSettings(plugin.data).calendarView; this.calendarDate = dayKey();
+    this.selectedProject = 'all'; this.projectBoard = 'status'; this.calendarMode = plannerSettings(plugin.data).calendarView; this.calendarDate = dayKey(); this.todayDate=dayKey();this.todayMode=plannerSettings(plugin.data).todayMode;this.todayPoolQuery='';this.todayShowPlanned=false;
   }
   get calendarPixels() { return plannerSettings(this.plugin.data).hourHeight/60; }
   get calendarStep() { return Number(plannerSettings(this.plugin.data).gridMinutes); }
@@ -982,7 +1057,7 @@ class PlannerView extends ItemView {
   getDisplayText() { return "Daily Planner"; }
   getIcon() { return 'layout-dashboard'; }
   async onOpen() { await this.plugin.runMaintenance(); await this.plugin.checkReminders(); this.render(); }
-  async onClose() { this.drafts.clear();this.unbindBackNavigation(); }
+  async onClose() { this.todayDragCleanup?.();this.clearTodayPreview();this.drafts.clear();this.unbindBackNavigation(); }
   goHome() { this.sidebarOpen=false;this.tab='home';this.render(); }
   handleBackNavigation(event) {
     if(!plannerSettings(this.plugin.data).mouseBack)return false;
@@ -1005,6 +1080,7 @@ class PlannerView extends ItemView {
     this.backRoot=null;this.backHandler=null;this.backMouseUntil=0;
   }
   render() {
+    this.todayDragCleanup?.();this.todayDragCleanup=null;this.clearTodayPreview();this.todayNowTargets=null;this.todayNowHours=null;this.todayNowLabel=null;
     this.clearCalendarPreview();this.calendarAllDayHosts=null;this.calendarNowTargets=null;this.calendarNowLabel=null;
     this.draftInputs = new Map(); this.draftControls = new Map();
     if (!['all', 'none'].includes(this.filters.project) && !this.plugin.data.projects.some(p => p.id === this.filters.project)) this.filters.project = 'none';
@@ -1030,7 +1106,7 @@ class PlannerView extends ItemView {
       }
       const workspace=root.createDiv('tp-tool-workspace'),sidebar=workspace.createDiv('tp-tabs tp-tool-sidebar');sidebar.hidden=!this.sidebarOpen;sidebar.setAttribute('id',this.sidebarId);sidebar.setAttribute('aria-label','Planner views');sidebar.createDiv({text:'TOOLS',cls:'tp-sidebar-heading'});
       const archiveCount=this.plugin.data.tasks.filter(task=>!task.deletedAt&&!projectOnlyTask(this.plugin.data,task)&&task.archivedAt).length;
-      for(const [id,label] of [['board','Tasks'],['recurring','Recurring tasks'],['calendar','Calendar'],['projects','Projects'],['dashboard','Dashboard'],['templates','Templates'],['archive','Archive · '+archiveCount],['trash','Trash · '+this.plugin.data.tasks.filter(task=>task.deletedAt).length],['settings','Settings']]){
+      for(const [id,label] of [['board','Tasks'],['recurring','Recurring tasks'],['today','Today'],['calendar','Calendar'],['projects','Projects'],['dashboard','Dashboard'],['templates','Templates'],['archive','Archive · '+archiveCount],['trash','Trash · '+this.plugin.data.tasks.filter(task=>task.deletedAt).length],['settings','Settings']]){
         const item=button(sidebar,label,()=>{this.sidebarOpen=plannerSettings(this.plugin.data).sidebarDefault;this.tab=id;if(id==='calendar')this.calendarMode=plannerSettings(this.plugin.data).calendarView;this.render();},this.tab===id?'tp-tab is-active':'tp-tab');item.setAttribute('aria-pressed',String(this.tab===id));
       }
       content=workspace.createDiv('tp-tool-content');
@@ -1045,7 +1121,7 @@ class PlannerView extends ItemView {
       }
     }
     const body = content.createDiv('tp-body');
-    if(this.tab==='settings')this.renderSettings(body);else if (this.tab === 'home') this.renderHome(body); else if (this.tab === 'dashboard') this.renderDashboard(body); else if (this.tab === 'archive') this.renderArchive(body); else if (this.tab === 'templates') this.renderTemplates(body); else if (this.tab === 'calendar' || this.tab === 'today') this.renderCalendar(body); else if (this.tab === 'trash') this.renderTrash(body); else if (this.tab === 'projects') this.renderProjects(body); else this.renderBoard(body);
+    if(this.tab==='settings')this.renderSettings(body);else if (this.tab === 'home') this.renderHome(body); else if (this.tab === 'dashboard') this.renderDashboard(body); else if (this.tab === 'archive') this.renderArchive(body); else if (this.tab === 'templates') this.renderTemplates(body); else if(this.tab==='today')this.renderToday(body); else if (this.tab === 'calendar') this.renderCalendar(body); else if (this.tab === 'trash') this.renderTrash(body); else if (this.tab === 'projects') this.renderProjects(body); else this.renderBoard(body);
     const viewKey = this.tab === 'recurring' ? 'recurring:' + this.recurringBoard : this.tab === 'board' ? 'board:' + this.taskBoard : this.tab === 'projects' ? 'projects:' + this.selectedProject + ':' + this.projectBoard : this.tab;
     const position = this.scrollPositions.get(viewKey);
     if (position) {
@@ -1117,6 +1193,7 @@ class PlannerView extends ItemView {
     const archive=this.plugin.data.tasks.filter(task=>!task.deletedAt&&task.archivedAt&&!projectOnlyTask(this.plugin.data,task)).length;
     const count=(n,one,many=one+'s')=>n+' '+(n===1?one:many);
     const tools=[
+      {id:'today',name:'Today',icon:'clock',tone:'amber',description:'Plan when to work on tasks. Day and Week stay in sync.',detail:'Drag, schedule & focus'},
       {id:'quick-add',name:'Quick Add',icon:'quick',tone:'blue',description:'Capture a task in a separate desktop window.',detail:'Desktop · assign a hotkey in Obsidian',action:()=>this.plugin.openDesktop('quick')},
       {id:'board',name:'Tasks',icon:'tasks',tone:'blue',description:'Organise everyday work by status and priority.',detail:count(tasks.filter(task=>!isRecurringTask(this.plugin.data,task)).length,'open task')},
       {id:'recurring',name:'Recurring tasks',icon:'repeat',tone:'purple',description:'Keep your daily, weekly and monthly routines together.',detail:count(tasks.filter(task=>isRecurringTask(this.plugin.data,task)).length,'open routine')},
@@ -1200,6 +1277,176 @@ class PlannerView extends ItemView {
     const filters = { ...this.filters, project: scope == null ? this.filters.project : scope };
     return this.plugin.data.tasks.filter(t => !t.deletedAt && !!t.archivedAt === archived && (archived || isRecurringTask(this.plugin.data,t) === (category === 'recurring')) && (scope != null || !projectOnlyTask(this.plugin.data, t)) && taskMatches(t, filters, this.plugin.data));
   }
+
+  renderToday(parent) {
+    const settings=plannerSettings(this.plugin.data),heading=parent.createDiv('tp-page-heading'),title=heading.createDiv();
+    title.createEl('h3',{text:'Today'});title.createDiv({text:'Drag tasks into your plan · Resize blocks to set aside time · Day and Week stay in sync',cls:'tp-muted'});
+    button(heading,'+ Plan task',()=>new TodayPlanModal(this.app,this.plugin,{date:this.todayDate}).open(),'mod-cta');
+    const nav=parent.createDiv('tp-calendar-toolbar');
+    for(const [mode,label] of [['day','Day'],['week','Week']]){
+      const b=button(nav,label,()=>{this.todayMode=mode;this.todayTimelineScroll=null;this.render();},this.todayMode===mode?'mod-cta':'');b.setAttribute('aria-pressed',String(this.todayMode===mode));b.setAttribute('data-today-mode',mode);
+    }
+    button(nav,'‹',()=>{this.todayDate=shiftDate(this.todayDate,this.todayMode==='week'?-7:-1);this.todayTimelineScroll=null;this.render();}).setAttribute('aria-label','Previous planning period');
+    button(nav,'Today',()=>{this.todayDate=dayKey();this.todayTimelineScroll=null;this.render();});
+    button(nav,'›',()=>{this.todayDate=shiftDate(this.todayDate,this.todayMode==='week'?7:1);this.todayTimelineScroll=null;this.render();}).setAttribute('aria-label','Next planning period');
+    const jump=nav.createEl('input',{type:'date',attr:{'aria-label':'Choose planning date'}});jump.value=this.todayDate;
+    jump.onchange=()=>{if(validDate(jump.value)){this.todayDate=jump.value;this.todayTimelineScroll=null;this.render();}};
+    const range=this.todayMode==='day'?{start:this.todayDate,days:1}:calendarRange(this.todayDate,'week',settings.weekStart),end=shiftDate(range.start,range.days-1);
+    parent.createEl('h3',{text:this.todayMode==='day'?new Date(this.todayDate+'T12:00:00').toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric'}):shortDate(range.start)+' – '+shortDate(end),cls:'tp-calendar-period'});
+    const filters=parent.createDiv(),target=parent.createDiv();
+    const draw=()=>{
+      this.todayDragCleanup?.();this.todayDragCleanup=null;this.clearTodayPreview();target.empty();
+      const entries=todayPlanEntries(this.plugin.data,this.filters),periodStart=wallValue(range.start),periodEnd=wallValue(shiftDate(end,1)),shown=entries.filter(e=>{const r=taskRange(e.task);return r.end>periodStart&&r.start<periodEnd;});
+      this.todayEntries=entries;
+      const stats=target.createDiv('tp-today-stats'),minutes=shown.reduce((sum,e)=>{const r=taskRange(e.task);return sum+Math.max(0,Math.min(r.end,periodEnd)-Math.max(r.start,periodStart));},0),taskIds=new Set(shown.map(e=>e.originalTask.id));
+      for(const [label,value] of [['Planned time',(minutes/60).toLocaleString('en-GB',{maximumFractionDigits:1})+' h'],['Tasks',String(taskIds.size)],['Completed',String([...taskIds].filter(id=>this.plugin.data.tasks.find(t=>t.id===id)?.status==='Done').length)]]){
+        const stat=stats.createDiv('tp-today-stat');stat.createSpan({text:value,cls:'tp-today-stat-value'});stat.createSpan({text:label,cls:'tp-muted'});
+      }
+      const workspace=target.createDiv('tp-today-workspace'),timeline=workspace.createDiv('tp-today-main'),pool=workspace.createDiv('tp-today-pool tp-panel');
+      this.renderTodayTimeline(timeline,entries,range);
+      pool.setAttribute('data-today-pool','true');pool.setAttribute('aria-label','Task pool and remove-from-plan drop zone');
+      pool.createEl('h4',{text:'Task pool'});pool.createDiv({text:'Drag into a time slot, or use Plan. Drop a block here to remove it from the plan.',cls:'tp-help'});
+      const query=pool.createEl('input',{type:'search',attr:{placeholder:'Find a task…','aria-label':'Find a task to plan'}});query.value=this.todayPoolQuery;
+      const toggle=pool.createEl('label',{cls:'tp-today-toggle'}),show=toggle.createEl('input',{type:'checkbox'});show.checked=this.todayShowPlanned;toggle.createSpan({text:'Show tasks already planned in this period'});
+      const list=pool.createDiv('tp-today-pool-list');
+      const drawPool=()=>{
+        list.empty();this.todayPoolQuery=query.value;this.todayShowPlanned=show.checked;
+        const tasks=this.plugin.data.tasks.filter(task=>!task.deletedAt&&!task.archivedAt&&task.status!=='Done'&&!projectOnlyTask(this.plugin.data,task)&&taskMatches(task,{...this.filters,due:'all'},this.plugin.data)&&task.title.toLowerCase().includes(query.value.toLowerCase())&&(show.checked||!taskIds.has(task.id))).sort((a,b)=>(PRIORITIES.find(p=>p.name===b.priority)?.rank||0)-(PRIORITIES.find(p=>p.name===a.priority)?.rank||0)||a.title.localeCompare(b.title));
+        for(const task of tasks){
+          const row=list.createDiv('tp-today-pool-card tp-priority-'+(PRIORITIES.find(p=>p.name===task.priority)?.key||'mid')),item=button(row,task.title,()=>new TaskModal(this.app,this.plugin,task.id).open(),'tp-today-pool-title');item.setAttribute('aria-label','Drag or edit '+task.title);
+          const meta=row.createDiv('tp-meta');priorityBadge(meta,task.priority);statusBadge(meta,task.status);meta.createSpan({text:projectName(this.plugin.data,task.projectId),cls:'tp-badge'});
+          if(taskIds.has(task.id))row.createDiv({text:'Planned in this period',cls:'tp-help'});
+          button(row,'Plan',()=>new TodayPlanModal(this.app,this.plugin,{taskId:task.id,date:this.todayDate}).open(),'tp-small-button');
+          this.bindTodayDrag(item,{taskId:task.id});
+        }
+        if(!tasks.length)list.createDiv({text:'No matching unplanned tasks. Enable “Show tasks already planned” to add another block.',cls:'tp-empty'});
+      };
+      query.oninput=drawPool;show.onchange=drawPool;drawPool();this.bindTodayDrop(pool,null);
+      target.createDiv({text:'Planning uses the Calendar time grid, visible hours and hour height from Settings. Task due dates are preserved.',cls:'tp-help'});
+    };
+    this.renderFilters(filters,draw,{hideDate:true});draw();
+  }
+  renderTodayTimeline(parent,entries,range) {
+    const s=plannerSettings(this.plugin.data),origin=s.startHour*60,end=s.endHour*60,days=Array.from({length:range.days},(_,i)=>shiftDate(range.start,i)).filter(date=>range.days===1||s.todayWeekends||weekdayOf(date)<5);
+    const layouts=days.map(date=>layoutTimedEvents(calendarEntriesForDate(entries,date).filter(e=>e.timed))),scroller=parent.createDiv('tp-agenda-scroll tp-today-scroll'),grid=scroller.createDiv('tp-agenda-grid tp-today-grid');
+    scroller.setAttribute('aria-label',this.todayMode==='day'?'Daily task plan':'Weekly task plan');
+    const widths=layouts.map(items=>Math.max(this.todayMode==='day'?320:180,Math.max(1,...items.map(e=>e.columns))*150));
+    grid.style.gridTemplateColumns='58px '+widths.map(w=>'minmax('+w+'px,1fr)').join(' ');grid.style.minWidth=(58+widths.reduce((sum,w)=>sum+w,0))+'px';
+    grid.createDiv({text:'Local time',cls:'tp-agenda-heading tp-agenda-corner'});
+    for(const date of days){
+      const head=grid.createDiv('tp-agenda-heading'+(date===dayKey()?' is-today':''));
+      button(head,new Date(date+'T12:00:00').toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'}),()=>{this.todayDate=date;this.todayMode='day';this.todayTimelineScroll=null;this.render();},'tp-today-day-button').setAttribute('aria-label','Open day plan for '+date);
+    }
+    const hours=grid.createDiv('tp-agenda-hours');hours.style.height=(end-origin)*this.calendarPixels+'px';this.todayNowHours=hours;this.todayNowTargets=[];this.todayNowLabel=null;
+    for(let hour=s.startHour;hour<s.endHour;hour++){const label=hours.createDiv({text:String(hour).padStart(2,'0')+':00',cls:'tp-agenda-hour'});label.style.top=(hour*60-origin)*this.calendarPixels+'px';}
+    const outside=[];
+    for(let i=0;i<days.length;i++){
+      const day=grid.createDiv('tp-agenda-day tp-today-day'+(days[i]===dayKey()?' is-today':''));
+      day.setAttribute('data-today-date',days[i]);day.setAttribute('data-time-origin',String(origin));day.style.height=(end-origin)*this.calendarPixels+'px';day.style.overflow='hidden';day.style.backgroundSize='100% '+s.hourHeight+'px,100% '+s.hourHeight*this.calendarStep/60+'px';this.bindTodayDrop(day,days[i]);
+      day.ondblclick=e=>{if(e.target!==day)return;const values=this.todayDropValues(day,days[i],null,e.clientY);new TodayPlanModal(this.app,this.plugin,{date:values.startDate,minute:minuteOfDay(values.startTime)}).open();};
+      this.todayNowTargets.push({day,date:days[i],origin,end,marker:null});
+      for(const entry of layouts[i]){
+        if(entry.endMinute<=origin||entry.startMinute>=end){outside.push(entry);continue;}
+        this.renderTodayBlock(day,entry);
+      }
+    }
+    if(outside.length){const panel=parent.createDiv('tp-today-outside');panel.createDiv({text:'Outside visible hours',cls:'tp-section-title'});for(const entry of outside)button(panel,entry.originalTask.title+' · '+shortDate(entry.date)+' '+entry.range.startTime+' – '+entry.range.endTime,()=>new TodayPlanModal(this.app,this.plugin,{planId:entry.plan.id}).open(),'tp-small-button');}
+    if(range.days===7&&!s.todayWeekends){
+      const weekend=entries.filter(e=>[5,6].includes(weekdayOf(e.plan.startDate))&&e.plan.startDate>=range.start&&e.plan.startDate<=shiftDate(range.start,6));
+      if(weekend.length)parent.createDiv({text:weekend.length+' weekend block(s) are hidden. Enable weekends in Settings → Today planning, or open the date in Day.',cls:'tp-help'});
+    }
+    this.updateTodayNow();
+    const now=new Date(),first=layouts.flat().length?Math.min(...layouts.flat().map(e=>e.startMinute)):9*60,focus=days.includes(dayKey())?now.getHours()*60+now.getMinutes()-60:first;
+    scroller.scrollTop=this.todayTimelineScroll??Math.max(0,focus-origin)*this.calendarPixels;scroller.onscroll=()=>{this.todayTimelineScroll=scroller.scrollTop;};
+  }
+  updateTodayNow(now=Date.now()) {
+    if(this.tab!=='today'||!this.todayNowTargets)return;
+    const clock=new Date(now),minute=clock.getHours()*60+clock.getMinutes(),label=String(clock.getHours()).padStart(2,'0')+':'+String(clock.getMinutes()).padStart(2,'0');let visible=false;
+    for(const target of this.todayNowTargets){
+      if(target.date!==dayKey(now)||minute<target.origin||minute>=target.end){target.marker?.remove();target.marker=null;continue;}
+      visible=true;if(!target.marker){target.marker=target.day.createDiv('tp-now-line');target.marker.setAttribute('aria-label','Current time');}target.marker.style.top=(minute-target.origin)*this.calendarPixels+'px';target.marker.title='Current time · '+label;
+    }
+    if(!visible){this.todayNowLabel?.remove();this.todayNowLabel=null;return;}
+    if(!this.todayNowLabel)this.todayNowLabel=this.todayNowHours.createDiv('tp-now-label');
+    this.todayNowLabel.textContent=label;this.todayNowLabel.style.top=(minute-this.todayNowTargets[0].origin)*this.calendarPixels-8+'px';
+  }
+  clearTodayPreview(){this.todayPreview?.remove();this.todayPreview=null;}
+  todayDropValues(day,date,payload,y) {
+    const s=plannerSettings(this.plugin.data),plan=payload?.planId?(this.plugin.data.todayPlans||[]).find(p=>p.id===payload.planId):null;
+    const duration=plan?wallValue(plan.endDate,plan.endTime)-wallValue(plan.startDate,plan.startTime):s.todayDuration,origin=Number(day.getAttribute('data-time-origin')||0),last=s.endHour*60-this.calendarStep;
+    const minute=Math.max(origin,Math.min(last,origin+Math.round((y-day.getBoundingClientRect().top)/this.calendarPixels/this.calendarStep)*this.calendarStep));
+    return todayPlanAt(date,minute,duration);
+  }
+  showTodayPreview(day,date,payload,y) {
+    this.clearTodayPreview();
+    const task=this.plugin.data.tasks.find(t=>t.id===payload.taskId&&!t.deletedAt&&!t.archivedAt);if(!task)return null;
+    const values=this.todayDropValues(day,date,payload,y),candidate={kind:'task',date,dragPreview:true,task:{...task,id:'today-preview',...todayPlanSchedule(values)}},others=(this.todayEntries||[]).filter(e=>e.plan.id!==payload.planId);
+    const segment=layoutTimedEvents(calendarEntriesForDate([...others,candidate],date).filter(e=>e.timed)).find(e=>e.dragPreview);if(!segment)return null;
+    const box=day.createDiv('tp-scheduled-event tp-drag-preview tp-priority-'+(PRIORITIES.find(p=>p.name===task.priority)?.key||'mid'));this.todayPreview=box;
+    this.paintTodayBlock(box,day,segment.startMinute,segment.endMinute);box.style.left='calc('+100*segment.column/segment.columns+'% + 4px)';box.style.width='calc('+100/segment.columns+'% - 8px)';box.setAttribute('aria-hidden','true');
+    const item=box.createDiv('tp-calendar-event tp-timed-event');item.createDiv({text:task.title,cls:'tp-calendar-event-title'});item.createDiv({text:values.startTime+' – '+values.endTime,cls:'tp-calendar-event-time'});return values;
+  }
+  bindTodayDrop(target,date) {
+    target.ondragover=e=>{if(!e.dataTransfer?.types?.some(type=>['application/x-tagesplaner-today','application/x-tagesplaner'].includes(type)))return;e.preventDefault();target.addClass('tp-over');if(date&&this.todayNativeDrag)this.showTodayPreview(target,date,this.todayNativeDrag,e.clientY);else this.clearTodayPreview();};
+    target.ondragleave=e=>{if(target.contains(e.relatedTarget))return;target.removeClass('tp-over');this.clearTodayPreview();};
+    target.ondrop=e=>{
+      if(!e.dataTransfer?.types?.some(type=>['application/x-tagesplaner-today','application/x-tagesplaner'].includes(type)))return;
+      e.preventDefault();e.stopPropagation();target.removeClass('tp-over');this.clearTodayPreview();
+      try{const own=e.dataTransfer.getData('application/x-tagesplaner-today'),external=e.dataTransfer.getData('application/x-tagesplaner');const payload=own?JSON.parse(own):external?{taskId:external}:null;if(!payload)return;this.todayNativeDrag=null;void this.commitTodayDrop(target,date,payload,e.clientY);}catch(_){new Notice('Could not move this plan block.');}
+    };
+  }
+  async commitTodayDrop(target,date,payload,y) {
+    if(date){const values=this.todayDropValues(target,date,payload,y);return !!await this.plugin.saveTodayPlan(payload.taskId,values,payload.planId||null,payload.expected||null);}
+    if(payload.planId)return this.plugin.removeTodayPlan(payload.planId,payload.expected||null);
+    return false;
+  }
+  bindTodayDrag(item,payload) {
+    const open=item.onclick,doc=item.ownerDocument;let drag=null,highlight=null;
+    const snapshot=()=>({...payload,expected:payload.planId?todayPlanKey((this.plugin.data.todayPlans||[]).find(p=>p.id===payload.planId)):null});
+    const clean=()=>{drag=null;highlight?.removeClass('tp-over');highlight=null;item.removeClass('is-dragging');this.clearTodayPreview();};
+    item.draggable=true;item.title='Drag into the plan, or click to edit';
+    item.ondragstart=e=>{this.todayDragCleanup?.();const value=snapshot();this.todayNativeDrag=value;e.dataTransfer.setData('application/x-tagesplaner-today',JSON.stringify(value));e.dataTransfer.effectAllowed='move';const canvas=doc.createElement?.('canvas');if(canvas&&e.dataTransfer.setDragImage){canvas.width=1;canvas.height=1;e.dataTransfer.setDragImage(canvas,0,0);}};
+    item.ondragend=()=>{this.todayNativeDrag=null;clean();};
+    item.onclick=e=>{if(Date.now()>=(this.suppressTodayClickUntil||0))open?.(e);};
+    item.onpointerdown=e=>{if(e.button!=null&&e.button!==0)return;this.todayDragCleanup?.();drag={x:e.clientX,y:e.clientY,id:e.pointerId,moved:false,payload:snapshot()};this.todayDragCleanup=clean;try{item.setPointerCapture?.(e.pointerId);}catch(_){clean();}};
+    item.onpointermove=e=>{
+      if(!drag||e.pointerId!==drag.id)return;if(!drag.moved&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5)return;e.preventDefault();drag.moved=true;item.addClass('is-dragging');
+      const target=doc.elementFromPoint?.(e.clientX,e.clientY)?.closest('[data-today-date], [data-today-pool]');
+      if(highlight!==target){highlight?.removeClass('tp-over');highlight=target;highlight?.addClass('tp-over');}
+      const date=target?.getAttribute('data-today-date');if(date)this.showTodayPreview(target,date,drag.payload,e.clientY);else this.clearTodayPreview();
+    };
+    item.onpointerup=async e=>{
+      if(!drag||e.pointerId!==drag.id)return;const state=drag,target=doc.elementFromPoint?.(e.clientX,e.clientY)?.closest('[data-today-date], [data-today-pool]');clean();
+      try{item.releasePointerCapture?.(state.id);}catch(_){}
+      if(!state.moved)return;
+      e.preventDefault();this.suppressTodayClickUntil=Date.now()+350;
+      if(target)await this.commitTodayDrop(target,target.getAttribute('data-today-date'),state.payload,e.clientY);
+    };
+    item.onpointercancel=clean;item.onlostpointercapture=()=>{if(drag)clean();};
+  }
+  paintTodayBlock(box,parent,start,end) {
+    box.style.top=(start-Number(parent.getAttribute('data-time-origin')||0))*this.calendarPixels+'px';box.style.height=(end-start)*this.calendarPixels+'px';
+    const height=(end-start)*this.calendarPixels;box.toggleClass('is-short',end-start<30||height<30);box.toggleClass('is-compact',height<55);
+  }
+  renderTodayBlock(parent,entry) {
+    const task=entry.originalTask,plan=entry.plan,box=parent.createDiv('tp-scheduled-event tp-today-block tp-priority-'+(PRIORITIES.find(p=>p.name===task.priority)?.key||'mid')+(task.status==='Done'?' is-complete':''));
+    box.setAttribute('data-today-plan',plan.id);box.setAttribute('data-task-id',task.id);this.paintTodayBlock(box,parent,entry.startMinute,entry.endMinute);box.style.left='calc('+100*entry.column/entry.columns+'% + 4px)';box.style.width='calc('+100/entry.columns+'% - 8px)';
+    const item=button(box,'',()=>new TodayPlanModal(this.app,this.plugin,{planId:plan.id}).open(),'tp-calendar-event tp-timed-event');
+    item.createDiv({text:(task.status==='Done'?'☑ ':'')+task.title,cls:'tp-calendar-event-title'});
+    const label=(entry.continuesBefore?'00:00 ←':plan.startTime)+' – '+(entry.continuesAfter?'24:00 →':plan.endTime);
+    item.createDiv({text:label,cls:'tp-calendar-event-time'});item.createDiv({text:task.priority+' · '+task.status+' · '+projectName(this.plugin.data,task.projectId),cls:'tp-calendar-event-detail'});
+    this.bindTodayDrag(item,{taskId:task.id,planId:plan.id});item.title=task.title+'\n'+shortDate(plan.startDate)+' '+plan.startTime+' – '+shortDate(plan.endDate)+' '+plan.endTime+'\nClick to edit this plan block';
+    for(const edge of ['start','end'].filter(edge=>edge==='start'?!entry.continuesBefore:!entry.continuesAfter)){
+      const handle=button(box,'',()=>{},'tp-resize-handle tp-resize-'+edge);handle.draggable=false;handle.setAttribute('aria-label','Resize planned '+edge+' of '+task.title);handle.title='Drag to resize, or use Arrow Up / Down';let drag=null;
+      const cancel=()=>{drag=null;box.removeClass('is-resizing');this.paintTodayBlock(box,parent,entry.startMinute,entry.endMinute);item.querySelector('.tp-calendar-event-time').textContent=label;};
+      handle.onpointerdown=e=>{if(e.button!=null&&e.button!==0)return;e.preventDefault();e.stopPropagation();this.todayDragCleanup?.();drag={y:e.clientY,id:e.pointerId,delta:0,expected:todayPlanKey(plan)};this.todayDragCleanup=cancel;try{handle.setPointerCapture?.(e.pointerId);}catch(_){cancel();return;}box.addClass('is-resizing');};
+      handle.onpointermove=e=>{if(!drag||e.pointerId!==drag.id)return;e.preventDefault();drag.delta=Math.round((e.clientY-drag.y)/this.calendarPixels/this.calendarStep)*this.calendarStep;const updated=resizeRange(entry.task,edge,drag.delta,this.calendarStep),segment=calendarEntriesForDate([{...entry,task:{...entry.task,...updated}}],entry.date)[0];if(segment)this.paintTodayBlock(box,parent,segment.startMinute,segment.endMinute);item.querySelector('.tp-calendar-event-time').textContent=updated.startTime+' – '+updated.dueTime;};
+      handle.onpointerup=async e=>{if(!drag||e.pointerId!==drag.id)return;const state=drag;drag=null;box.removeClass('is-resizing');e.preventDefault();e.stopPropagation();try{handle.releasePointerCapture?.(state.id);}catch(_){}this.suppressTodayClickUntil=Date.now()+350;if(state.delta)await this.plugin.resizeTodayPlan(plan.id,edge,state.delta,state.expected);else cancel();};
+      handle.onpointercancel=cancel;handle.onlostpointercapture=()=>{if(drag)cancel();};
+      handle.onkeydown=e=>{if(['ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();void this.plugin.resizeTodayPlan(plan.id,edge,e.key==='ArrowUp'?-this.calendarStep:this.calendarStep,todayPlanKey(plan));}};
+    }
+  }
+
   renderCalendar(parent) {
     const head = parent.createDiv('tp-page-heading'), title = head.createDiv(); title.createEl('h3', { text: "Week and calendar view" });
     title.createDiv({ text: this.calendarMode === 'week' ? 'Drag to move · Pull a time-block edge to resize ('+this.calendarStep+' min)' : 'Drag to move · Drag date handles to extend a range · Click to edit times', cls: 'tp-muted' });
@@ -1851,6 +2098,7 @@ module.exports = class TagesplanerPlugin extends Plugin {
     this.addRibbonIcon('layout-dashboard', "Open Daily Planner", () => this.activate());
     this.addCommand({ id: 'open', name: "Open Daily Planner", callback: () => this.activate() });
     this.addCommand({ id: 'dashboard', name: "Open dashboard", callback: () => this.activate('dashboard') });
+    this.addCommand({id:'today',name:'Open Today planning',callback:()=>this.activate('today')});
     this.addCommand({ id: 'calendar', name: "Open week and calendar view", callback: () => this.activate('calendar') });
     this.addCommand({ id: 'trash', name: "Open Trash", callback: () => this.activate('trash') });
     this.addCommand({ id: 'projects', name: "Open project view", callback: () => this.activate('projects') });
@@ -1912,6 +2160,43 @@ module.exports = class TagesplanerPlugin extends Plugin {
     })();
     this.desktopOpening.set(key,operation);
     try{return await operation;}finally{this.desktopOpening.delete(key);}
+  }
+
+
+  saveTodayPlan(taskId,values,planId=null,expected=null) {
+    let savedId=null;
+    return this.mutate(data=>{
+      const task=data.tasks.find(t=>t.id===taskId&&!t.deletedAt&&!t.archivedAt);
+      if(!task||projectOnlyTask(data,task))throw new Error('This task is unavailable for Today planning.');
+      const fields=todayPlanValues(values),plans=data.todayPlans||(data.todayPlans=[]),now=Date.now();
+      if(planId){
+        const plan=plans.find(p=>p.id===planId);
+        if(!plan||plan.taskId!==taskId)throw new Error('This plan block is no longer available.');
+        if(expected&&todayPlanKey(plan)!==expected)throw new Error('This plan block changed. Reopen it before saving.');
+        Object.assign(plan,fields,{updatedAt:now});savedId=plan.id;
+      }else{
+        if(task.status==='Done')throw new Error('Choose an open task to add to the plan.');
+        savedId=uid();plans.push({id:savedId,taskId,...fields,createdAt:now,updatedAt:now});
+      }
+    }).then(ok=>ok?savedId:false);
+  }
+  removeTodayPlan(id,expected=null) {
+    return this.mutate(data=>{
+      const index=(data.todayPlans||[]).findIndex(plan=>plan.id===id);
+      if(index<0)throw new Error('This plan block no longer exists.');
+      if(expected&&todayPlanKey(data.todayPlans[index])!==expected)throw new Error('This plan block changed. Try again.');
+      data.todayPlans.splice(index,1);
+    });
+  }
+  resizeTodayPlan(id,edge,delta,expected=null) {
+    return this.mutate(data=>{
+      const plan=(data.todayPlans||[]).find(p=>p.id===id);
+      const task=data.tasks.find(t=>t.id===plan?.taskId&&!t.deletedAt&&!t.archivedAt);
+      if(!plan||!task||projectOnlyTask(data,task))throw new Error('This plan block is unavailable.');
+      if(expected&&todayPlanKey(plan)!==expected)throw new Error('This plan block changed. Try again.');
+      const updated=resizeRange(todayPlanSchedule(plan),edge,delta,Number(plannerSettings(data).gridMinutes));
+      Object.assign(plan,todayPlanValues({startDate:updated.startDate,startTime:updated.startTime,endDate:updated.due,endTime:updated.dueTime}),{updatedAt:Date.now()});
+    });
   }
 
   async writeBackup(data) {
@@ -1988,7 +2273,7 @@ module.exports = class TagesplanerPlugin extends Plugin {
   async tick(now = Date.now()) {
     await this.runMaintenance(now); await this.checkReminders(now);
     const minute = Math.floor(now / 60000), today = dayKey(now);
-    for(const leaf of this.app.workspace.getLeavesOfType(VIEW))leaf.view.updateCalendarNow?.(now);
+    for(const leaf of this.app.workspace.getLeavesOfType(VIEW)){leaf.view.updateCalendarNow?.(now);leaf.view.updateTodayNow?.(now);}
     if (this.lastDay !== today || (this.lastMinute !== minute && this.app.workspace.getLeavesOfType(VIEW).some(leaf=>leaf.view.tab==='home')) || (this.lastMinute !== minute && this.data.tasks.some(t => !t.deletedAt && !t.archivedAt && t.status !== 'Done' && t.due === today && t.dueTime))) this.refreshViews();
     this.lastDay = today; this.lastMinute = minute;
   }

@@ -519,3 +519,40 @@
   .tp-desktop-root .tp-inline-actions { flex-wrap:wrap; }
   .tp-desktop-root .tp-modal-subtask { flex-wrap:wrap; }
 }
+
+/* Today: shared day/week time planning, separate from due dates. */
+.tp-today-workspace { display:grid; grid-template-columns:minmax(0,1fr) 260px; gap:18px; align-items:start; }
+.tp-today-main { min-width:0; }
+.tp-today-stats { display:flex; flex-wrap:wrap; gap:12px; margin:12px 0 18px; }
+.tp-today-stat { display:flex; align-items:baseline; gap:10px; padding:10px 15px; border:1px solid var(--background-modifier-border); border-radius:12px; background:var(--background-secondary); }
+.tp-today-stat-value { font-size:1.25em; font-weight:700; color:var(--tp-accent,var(--text-accent)); }
+.tp-today-pool { position:sticky; top:0; max-height:75vh; overflow:auto; border-style:dashed; }
+.tp-today-pool h4 { margin-top:0; }
+.tp-today-pool input[type="search"] { width:100%; margin:10px 0; }
+.tp-today-toggle { display:flex; align-items:flex-start; gap:8px; font-size:11px; color:var(--text-muted); margin:8px 0 14px; }
+.tp-today-toggle input { margin-top:2px; flex-shrink:0; }
+.tp-today-pool-card { padding:12px; border:1px solid color-mix(in srgb,var(--tp-tone) 65%,var(--background-modifier-border)); background:color-mix(in srgb,var(--tp-tone) 5%,var(--background-primary)); border-radius:10px; margin-bottom:10px; transition:border-color .15s; }
+.tp-today-pool-card:hover { border-color:#fff; }
+.tp-root button.tp-today-pool-title { height:auto; width:100%; display:block; white-space:normal; text-align:left; font-weight:650; padding:0 0 8px; border:1px solid transparent; background:transparent; box-shadow:none; cursor:grab; }
+.tp-today-pool-title.is-dragging { opacity:.4; }
+.tp-today-pool-card .tp-meta { margin:0 0 8px; }
+.tp-today-pool.tp-over { border-color:#fff; box-shadow:inset 0 0 0 1px #fff; }
+.tp-today-day.tp-over { box-shadow:inset 0 0 0 2px var(--interactive-accent); }
+.tp-root .tp-today-day-button { background:transparent; border:1px solid transparent; box-shadow:none; padding:4px; font-size:12px; font-weight:650; white-space:normal; }
+.tp-root .tp-today-day-button:hover,.tp-root .tp-today-pool-title:hover { border-color:#fff; }
+.tp-today-block.is-complete .tp-calendar-event-title { text-decoration:line-through; opacity:.75; }
+.tp-today-block .tp-calendar-event { touch-action:none; }
+.tp-today-block .tp-calendar-event-detail { margin-top:4px; opacity:.8; }
+.tp-today-block.is-compact .tp-calendar-event-detail { display:none; }
+.tp-today-outside { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
+.tp-today-outside .tp-section-title { width:100%; }
+@container tagesplaner (max-width:850px) {
+  .tp-today-workspace { grid-template-columns:minmax(0,1fr); }
+  .tp-today-pool { position:static; max-height:260px; order:-1; }
+}
+@media(max-width:650px) {
+  .tp-today-workspace { grid-template-columns:minmax(0,1fr); }
+  .tp-today-pool { position:static; max-height:260px; order:-1; }
+}
+
+.tp-today-pool-title { touch-action:none; }

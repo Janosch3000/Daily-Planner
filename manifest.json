@@ -1,9 +1,9 @@
 {
   "id": "tagesplaner",
   "name": "Daily Planner",
-  "version": "1.18.0",
+  "version": "1.19.0",
   "minAppVersion": "1.4.0",
-  "description": "Task planning with desktop Quick Add, pinned tasks, projects, templates and a resizable calendar.",
+  "description": "Tasks, projects, desktop capture and synchronized Today day/week time planning.",
   "author": "Janosch",
   "isDesktopOnly": false
 }

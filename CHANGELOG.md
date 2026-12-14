@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.19.0
+
+- Add Today as a Home tile, sidebar tool and command, with synchronized Day and Week personal planning.
+- Drag tasks from the task pool or another planner pane into time slots. Move blocks across dates, resize with pointer/keyboard, or use an accessible plan dialog.
+- Keep personal plan blocks separate from task due dates. Support several blocks per task, overnight spans, overlapping columns, planned-time/task/completion summaries and a live current-time line.
+- Return blocks to the task pool without deleting their tasks. Respect project visibility, archive and Trash, while marking completed planned tasks.
+- Add Today settings for default view, block duration and weekends. Reuse Calendar grid, visible hours, hour height and week-start settings; expose out-of-hours plans below the timeline.
+- Persist planning in vault data and backups with compatible defaults for existing installations. Reject stale edits and roll back failed saves.
+
+Validation: 97 Today planning assertions plus 71 existing desktop assertions passed in simulated Obsidian/JavaScript harnesses. Native Obsidian UI testing remains pending because the local process runtime could not start.
+
+Release assets: `main.js`, `manifest.json`, `styles.css`. Tag: **1.19.0**.
+
+
 ## 1.18.0
 
 - Add a Quick Add Home tile and command opening a separate desktop task window, using the full task editor and preserving unsaved input during background updates.

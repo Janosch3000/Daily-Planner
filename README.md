@@ -1,12 +1,25 @@
 # Daily Planner for Obsidian
 
-Version **1.18.0** · Tasks and projects with continuous weekly tasks, weekday selection, start/end schedules, resizable calendar blocks, templates and Trash.
+Version **1.19.0** · Synchronized Today day/week planning, desktop Quick Add, pinned tasks, projects, recurring tasks and a resizable calendar.
 
 ## Install or update with BRAT
 
 In Obsidian, open **BRAT → Add Beta plugin** and enter `Janosch3000/Daily-Planner`. Enable **Daily Planner** under Community plugins. Open it using the ribbon icon or the **Open Daily Planner** command.
 
 For updates, check for plugin updates in BRAT, then reload the plugin or restart Obsidian. Existing data is preserved. The plugin ID and data location remain `tagesplaner`; changing the display name does not create a second installation.
+
+## Today: day and week planning
+
+Open the **Today** tile on Home, **Tools → Today**, or the **Open Today planning** command. Switch between **Day** and **Week**, choose a date, or click a date heading in Week to open that exact day. Both views show the same saved plan blocks; changes synchronize across open planner panes.
+
+- Drag a task from the **Task pool** into a time slot. **Plan** and **+ Plan task** offer the same action without dragging. Tasks with existing due dates can also be planned. Task cards dragged from another open planner pane are accepted.
+- Drag an existing block to another time or day. Its duration is preserved. Drag its top/bottom edge to resize, or focus a resize handle and use Arrow Up/Down. Click a block to edit its dates/times or open the original task.
+- Drop a block back into the Task pool, or choose **Remove from plan**, to unschedule that block. The task remains in your planner.
+- Enable **Show tasks already planned in this period** to add multiple focus blocks for the same task. Completed tasks stay marked in existing plans and leave the task pool. Archived, trashed and project-only tasks are excluded from standard Today planning.
+- Use search, priority/status/project filters, the date picker and previous/next controls. Overlapping blocks appear side by side; overnight blocks appear on both dates. The current-time line updates every minute.
+- **Settings → Today planning** controls the default Day/Week view, initial block duration (30 minutes by default) and weekend visibility. Today uses the existing Calendar time grid, visible hours, hour height and first weekday. Blocks outside visible hours remain accessible below the timeline.
+
+Personal planning is stored separately from task due dates and calendar appointments. Planning, moving, resizing or removing a block preserves the task's due date, status, subtasks and Activity history. Today does not automatically complete tasks or generate recurring plans. Plan blocks are included in normal data saves and JSON backups.
 
 ## Desktop Quick Add and pinned tasks
 
@@ -41,7 +54,7 @@ Open the **Settings** gear tile on Home, **Tools → Settings**, or the **Open s
 
 Choose a JSON backup (up to 20 MB) or paste JSON, then **Review import**. A dialog shows task/project/template counts and requires **Import and replace data**. Import replaces the full plugin dataset. With the default backup option enabled, a backup write must succeed before replacement; a failure cancels the import. Invalid data and unsupported future versions are rejected. Settings reset never deletes tasks, projects, templates or history.
 
-Version 1.18.0 uses **data schema 4**. Earlier plugin versions refuse this format, protecting customised retention rules from being ignored by an older release. Keep a backup before updating or downgrading.
+Version 1.19.0 uses **data schema 4**. Earlier plugin versions refuse this format, protecting customised retention rules from being ignored by an older release. Keep a backup before updating or downgrading.
 
 ## Home page
 
@@ -189,11 +202,11 @@ All plugin-owned interface text, commands, dialogs, reminders and errors are Eng
 
 Search matches task titles, descriptions, subtasks, activity, waiting people and project names. Multiple words must all match. Combine status, priority, date and project filters. **Reset filters** clears them.
 
-Data is stored locally in `<Vault>/.obsidian/plugins/tagesplaner/data.json`. Keep personal data out of the public repository. Version 1.18.0 uses data schema 4 for central preferences and retention rules. Back up this file before updating or downgrading. Earlier releases with schema guards refuse newer data to prevent overwriting it; use a matching backup if returning to an older release.
+Data is stored locally in `<Vault>/.obsidian/plugins/tagesplaner/data.json`. Keep personal data out of the public repository. Version 1.19.0 uses data schema 4 for central preferences and retention rules. Back up this file before updating or downgrading. Earlier releases with schema guards refuse newer data to prevent overwriting it; use a matching backup if returning to an older release.
 
-## Create release 1.18.0
+## Create release 1.19.0
 
-Create a GitHub release with tag **1.18.0**, target **main**, title **Daily Planner 1.18.0**. Attach these files individually:
+Create a GitHub release with tag **1.19.0**, target **main**, title **Daily Planner 1.19.0**. Attach these files individually:
 
 - `main.js`
 - `manifest.json`
@@ -205,3 +218,7 @@ A ZIP or the automatically generated source archives alone are not sufficient fo
 ## Desktop feature validation
 
 Run `node tests/desktop-windows.test.cjs` for the simulated Obsidian/native-window checks. These verify logic and save handling; they do not launch Obsidian. Before publishing a release, also open Quick Add and a pinned task in desktop Obsidian, edit a subtask/activity entry, move and resize each pop-out, reopen it, and check the always-on-top toggle or the documented fallback.
+
+## Today planning validation
+
+Run `node tests/today-planning.test.cjs` for 97 planning assertions, and `node tests/desktop-windows.test.cjs` for the 71 existing desktop checks. The JavaScript harnesses cover shared day/week data, actual pointer/native drops, resizes, stale changes, failed writes, migration, due-date preservation, overlapping/overnight blocks and modal retries. These are simulated Obsidian views. A real Obsidian desktop UI test is still pending because the local process runtime could not start during packaging.
